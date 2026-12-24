@@ -195,7 +195,11 @@ const sound=(()=>{
   click(){voice('sine',540,860,.14,.105);voice('triangle',290,140,.08,.07)},
   press(n){voice('sine',162,370+n*18,.16,.118);voice(buf.drop,2,2,.45,.095)},
   wind(big){voice(noise,big?1.2:.6,.56,.055,.084,0,0,.038)},
-  suck(){voice(noise,.24,1.1,.22,.39,0,0,.25);voice('sine',110,820,.19,.38,0,0,.245)},
+  suck(duration=.34){
+   const stretch=duration/.34;
+   voice(noise,.24,1.1,.22,.39*stretch,0,0,.25*stretch);
+   voice('sine',110,820,.19,.38*stretch,0,0,.245*stretch)
+  },
   poke(n,doll,pan){
    const base=[0,493.88,587.33,739.99][n];
    if(doll){
@@ -565,17 +569,20 @@ function trigger(b,i,opts={}){
  // Only real removals sharing an edge can free ice-bound items. One hit per wave.
  const cracks=[...pinned].filter(j=>b.near[j].some(k=>ids.has(k)));
  const activated=all?(ult?0:[...ids].filter(j=>b.cells[j].power).length):powers.length;
- if(all)powers=[{i,p:7}];
+ // Tapping either half of a fusion should pull towards the actual black hole.
+ if(all)powers=[{i:ult?i:group.find(j=>b.cells[j].power===7),p:7}];
  const count=ids.size,heavy=!!powers.length||count>=8;
  b.chain=b.clock-b.last<2.25||auto?b.chain+1:1;
  b.maxChain=Math.max(b.chain,b.maxChain);b.last=b.clock;
  b.combo=1; b.hint=[];b.hintAt=b.clock+4.4;
  b.phase='pop';
- let hole=powers.find(p=>p.p===7);
- b.delay=hole?.34:heavy?.115:.076;
+ const hole=powers.find(p=>p.p===7);
+ // A long sweep needs more travel time than a local pull. Keep timed rounds short.
+ const pull=ult?.56:all?.79:.51+.15*Math.min(1,count/65);
+ b.delay=hole?(b.game.duo?Math.min(.55,pull):pull):heavy?.115:.076;
  b.action={i,ids,pinned,cracks,activated,powers,give,all,fuse,hole,auto:!!auto,start:b.clock,length:b.delay,beam,heavy,ult};
  if(ult)b.charge=0;
- if(hole)sound.suck();
+ if(hole)sound.suck(b.delay);
  if(!hole)sound.wind(heavy);
  b.hold=null;
 }
@@ -583,6 +590,8 @@ function resolvePop(b){
  const a=b.action,{i,ids,give,heavy,ult}=a,g=b.game;
  const {pinned,cracks,activated}=a;
  const n=ids.size,bonus=1+Math.min(9,b.chain-1)*.25;
+ // Preserve the same playable combo window after a longer pull.
+ if(a.hole)b.last+=a.length-.34;
  a.score=Math.round(n*(10+Math.min(n,14))*bonus);
  b.score+=a.score;b.peak=Math.max(b.peak,n);b.n+=n;
  for(let k of ids){if(!b.thick.delete(k))b.seal.delete(k);if(b.cells[k].k===g.pick&&!b.cells[k].power)b.collected++}
@@ -812,6 +821,138 @@ function buddyBubble(pose,m){
  ctx.beginPath();ctx.moveTo(-16,h/2-4);ctx.lineTo(4,h/2+16);ctx.lineTo(15,h/2-4);ctx.fillStyle='#fff9ed';ctx.fill();
  label(text,0,1,size,m.big?'#ad376b':'#492261');
  ctx.restore()
+}
+
+// Flight data belong to the current pop, never to the board's gameplay RNG.
+// Cell-space coordinates keep each flight intact through a resize or side swap.
+function pullOrigin(b,a){
+ return a.ult?[b.l.mx,b.l.y+b.l.ht*.5]:b.points[a.hole.i]
+}
+function planPull(b,a){
+ const anchor=a.ult?-1:a.hole.i;
+ const cx=a.ult?b.cols*.5:anchor%b.cols+.5,cy=a.ult?b.rows*.5:Math.floor(anchor/b.cols)+.5;
+ const flights=[],byCell=[];
+ let span=1;
+ for(const i of a.ids){
+  if(i===anchor)continue;
+  const x=i%b.cols+.5,y=Math.floor(i/b.cols)+.5;
+  const dx=x-cx,dy=y-cy,d=Math.hypot(dx,dy);
+  const flight={i,x,y,d,ux:dx/d,uy:dy/d};
+  flights.push(flight);byCell[i]=flight;span=Math.max(span,d)
+ }
+ let last=0;
+ for(const f of flights){
+  const c=b.cells[f.i],u=f.d/span;
+  const noise=rand((Math.imul(f.i+1,0x9e3779b1)^Math.floor(c.anim*1e6)^Math.imul(anchor+1,7919))>>>0);
+  // A radial wave with overlapping launches: far pieces can overtake nearer ones.
+  f.start=.008+.19*u+.195*noise();
+  f.end=.40+.37*u+.22*noise();
+  f.end=Math.max(f.end,f.start+.37+.12*u);
+  last=Math.max(last,f.end);
+  const far=f.d>4.5;
+  f.near=Math.min(f.d,(far?1.68+1.26*noise():2.32+1.18*noise())*(1-Math.exp(-f.d*.62)));
+  f.approach=.74+.15*noise();
+  // Distant rows on a wide screen can pass on either side of the mouth.
+  const direction=far&&noise()<.39?-1:1;
+  f.lane=(noise()-.57)*Math.min(3.45,.62*f.d)*direction;
+  f.sweep=(far?2.95+2.6*noise():3.65+2.35*noise())*direction;
+  f.roll=(noise()<.25?-1:1)*(3.45+noise()*5.9)*direction;
+  f.pitch=far?.87+noise()*.82:.68;
+  f.color=tint(b,c);
+  f.tracer=flights.length<55||noise()<.29;
+  f.pos={};f.prev={};f.tail={};
+ }
+ // Use the whole interval, with one short contraction of the core before impact.
+ for(const f of flights){
+  f.end*=.985/(last||1);f.speed=1/(f.end-f.start)
+ }
+ flights.sort((a,b)=>a.end-b.end);
+ return {anchor,cx,cy,flights,byCell}
+}
+// Soft edge compression bends paths away from the tray rim instead of cutting
+// them off. It has unit slope at the join and is inactive at both endpoints.
+function pullEdge(v,n,band){
+ const gap=Math.min(v,n-v);
+ if(gap>=band)return v;
+ const k=band-.18;
+ const edge=.18+k*k/(k+band-gap);
+ return v<n*.5?edge:n-edge
+}
+function samplePull(path,f,p,b,out){
+ // Long-range inward travel and short-range orbit have independent clocks.
+ // The tangential turn accelerates only once this individual piece is close.
+ const t=Math.min(1,p/f.approach),h=t*t*(3-2*t),p2=p*p;
+ const outer=(f.d-f.near)*(1-h);
+ const r=outer+f.near*(1-p2*p);
+ const angle=f.sweep*p2*(.84+.16*p)/(1+f.pitch*outer);
+ const side=f.lane*4*h*(1-h);
+ const u=r*Math.cos(angle),v=r*Math.sin(angle)+side;
+ const band=.48+3*p*(1-p);
+ const x=pullEdge(path.cx+f.ux*u-f.uy*v,b.cols,band);
+ const y=pullEdge(path.cy+f.uy*u+f.ux*v,b.rows,band);
+ out.x=b.l.x+x*b.l.dx;out.y=b.l.y+y*b.l.dy;
+ return out
+}
+function drawPull(b,a,path,q,t){
+ const {s}=b.l,[x,y]=pullOrigin(b,a);
+ const rise=clamp01(q/.26),release=clamp01((q-.83)/.17);
+ const open=rise*(2-rise)*(1-release*release);
+ const glow=clamp01(q*9);
+ const size=s*(1+open*(a.all?1.03:.67)-.62*release*release);
+ const trails=profile.vibe;
+ light(x,y,s*(1.21+1.94*open),'#a02aff');
+ ctx.lineCap='round';
+ for(const f of path.flights){
+  const p=(q-f.start)*f.speed;
+  if(p<=0||p>=1)continue;
+  const pos=samplePull(path,f,p,b,f.pos);
+  const p2=p*p,cell=b.cells[f.i],kick=Math.sin(Math.PI*Math.min(1,p*3))**2;
+  // Ease out of the exact idle pose, including a power-up's pulse.
+  const rest=(1-clamp01(p*3))**2;
+  const tilt=cell.power===7
+   ?((t-(q-f.start)*a.length)*1.3+Math.PI)%TAU-Math.PI
+   :restingTilt(b,f.i,t);
+  const scale=(1+.08*kick-.48*p2)*(1-p2*p2*p);
+  const width=s*(b.game.skin?.92:.875)*scale*(cell.power?lerp(1,powerPulse(b,f.i,t),rest):1);
+  const angle=f.roll*p2*(1.45-.45*p)+rest*tilt;
+  if(trails&&f.tracer&&p>.13&&p<.93){
+   // Sample the same curve behind this piece, even when frames are dropped.
+   const len=Math.min(.112,.042*f.speed),from=samplePull(path,f,p-len,b,f.tail);
+   const mid=samplePull(path,f,p-len*.5,b,f.prev);
+   ctx.globalAlpha=.43*scale*Math.min(1,(p-.13)*6);
+   ctx.beginPath();ctx.moveTo(from.x,from.y);
+   ctx.quadraticCurveTo(2*mid.x-(from.x+pos.x)*.5,2*mid.y-(from.y+pos.y)*.5,pos.x,pos.y);
+   ctx.strokeStyle=f.color;ctx.lineWidth=width*.105;ctx.stroke();
+   ctx.strokeStyle='#fff6df';ctx.lineWidth=width*.029;ctx.stroke();
+  }
+  ctx.globalAlpha=clamp01((1-p)*6);
+  const lean=b.game.skin&&!cell.power?Math.sin(t*2.5+cell.anim)*s*.012*(1-p):0;
+  icon(imgKey(b,cell),pos.x,pos.y+lean,width,angle,1-.08*kick,1+.08*kick)
+ }
+ ctx.globalAlpha=1;
+ // Keep a fixed focal point above the stream. The ring and a few bright flecks
+ // spiral in; no transform is applied to the board or its unselected tiles.
+ const spin=q*TAU;
+ if(trails){
+  for(let j=0;j<3;j++){
+   ctx.globalAlpha=.64*open;
+   const head=j*TAU/3+spin,rad=size*(.52+.058*j);
+   ctx.beginPath();ctx.ellipse(x,y,rad,rad*.74,-.26,head-.87,head);
+   ctx.lineWidth=s*.026;ctx.strokeStyle=j===1?'#ffd679':'#e6caff';ctx.stroke()
+  }
+  for(let j=0;j<15;j++){
+   const h=(q*1.65+j*.618)%1,w=1-h;
+   const r=size*(.22+w*(.64+.17*(j%4))),theta=j*2.4+h*h*4.6;
+   ctx.globalAlpha=.89*open*4*h*w;
+   star(x+Math.cos(theta)*r,y+Math.sin(theta)*r*.85,s*(.024+.047*w),theta,j%2?'#fff5c0':'#c3f4ff')
+  }
+ }
+ ctx.globalAlpha=a.ult?glow:1;
+ const startRotation=((t-b.clock+a.start)*1.3+Math.PI)%TAU-Math.PI;
+ icon(a.ult?'g10':'g7',x,y,size,a.ult?spin:startRotation*(1-rise)**2+rise*(-.15+.20*Math.sin(spin)));
+ ctx.globalAlpha=release;
+ if(release>0)light(x,y,s*(.7+.7*release),'#ffecbb');
+ ctx.globalAlpha=1
 }
 
 const field=document.getElementById('field'),ctx=field.getContext('2d'),stage=document.getElementById('stage');
@@ -1058,10 +1199,22 @@ function drawSkill(b,t){
  label(s,x+r*.43,y,h*.389,full?'#692910':'#fff5ad');
  if(!full)meter(x-r*.82,y+h*.245,w*.55,h*.112,p,'#96fff7','#00d3f1')
 }
+function restingTilt(b,i,t){
+ const c=b.cells[i];
+ if(c.power)return c.power===7?t*1.3:.13*Math.sin(t*3+i);
+ const phase=(t+c.anim)%6;
+ return b.game.skin&&phase<.65?.14*Math.sin(phase*9.66):0
+}
+function powerPulse(b,i,t){
+ const c=b.cells[i],size=.94+.058*Math.sin(t*5+i);
+ return c.spawn===undefined?size:size*(1+.29*Math.sin(Math.PI*clamp01((b.clock-c.spawn)/.45)))
+}
 function drawBoard(b,t){
  let {x,y,dx,dy,wd,ht,s,mx}=b.l,g=b.game;
  let f=b.phase==='fall'?clamp01((b.clock-b.startFall)/b.fall):1;
  let a=b.action,held=b.hold,shake=profile.vibe?Math.min(1,b.shake*4):0;
+ const pull=a&&a.hole&&(a.pull||(a.pull=planPull(b,a)));
+ const progress=a?clamp01((b.clock-a.start)/a.length):0;
  ctx.save();
  if(shake)ctx.translate(Math.sin(t*133)*8*shake,Math.cos(t*116)*6*shake);
  ctx.drawImage(b.tray,x-24,y-24,b.tray.width/ratio,b.tray.height/ratio);
@@ -1072,6 +1225,7 @@ function drawBoard(b,t){
   const hint=b.hint.includes(i)&&!held&&b.phase==='ready';
   let size=s*(g.skin?.92:.875),rot=0,sw=1,sh=1;
   if(g.finale)continue;
+  if(pull&&popping&&(i===pull.anchor||progress>pull.byCell[i].start))continue;
   if(profile.vibe&&b.wave&&!popping){
    let r=Math.hypot(u-b.wave.x,v-b.wave.y),tt=b.clock-b.wave.t-r/2600;
    if(tt>0&&tt<.26){
@@ -1088,15 +1242,13 @@ function drawBoard(b,t){
   }else if(g.skin&&!k){
    const pulse=Math.sin(t*2.5+c.anim);
    v+=pulse*s*.012;
-   let wave=(t+c.anim)%6;
-   if(wave<.65)rot=.14*Math.sin(wave*9.66);
+   rot+=restingTilt(b,i,t);
   }
   if(k&&!b.seal.has(i)){
    light(u,v,s*.73,gems[k]);
-   size*=.94+.058*Math.sin(t*5+i);
-   rot=k===7?t*1.3:.13*Math.sin(t*3+i);
+   size*=powerPulse(b,i,t);
+   rot=restingTilt(b,i,t);
    box(u-dx*.46,v-dy*.46,dx*.92,dy*.92,s*.19,'#160d563f','#fff7b4b0',2.6);
-   if(c.spawn!==undefined)size*=1+.29*Math.sin(Math.PI*clamp01((b.clock-c.spawn)/.45));
   }
   if(c.reject!==undefined&&b.clock-c.reject<.27)u+=Math.sin((b.clock-c.reject)*68)*s*.066;
   if(hint||selected){
@@ -1105,16 +1257,7 @@ function drawBoard(b,t){
    if(selected){sw=1.08;sh=.81+.03*Math.cos(t*17);v+=s*.047}
    else{size*=1+pct*.09;v-=s*.038*pct}
   }
-  if(popping){
-   let q=clamp01((b.clock-a.start)/a.length);
-   if(a.hole){
-    let p=b.points[a.hole.i],r=q*q;
-    let destX=p[0],destY=p[1];
-    if(a.ult){destX=mx;destY=y+ht/2}
-    let xu=u-destX,yv=v-destY,turn=.73*r;
-    u=destX+(1-r)*(xu*Math.cos(turn)-yv*Math.sin(turn));v=destY+(1-r)*(yv*Math.cos(turn)+xu*Math.sin(turn));rot+=r*3;size*=1-r*.58
-   }else{size*=.88+.29*q;sw=1.1-q*.14;sh=.73+q*.38}
-  }
+  if(popping&&!pull){size*=.88+.29*progress;sw=1.1-progress*.14;sh=.73+progress*.38}
   if(held&&!selected&&!k)ctx.globalAlpha=.68;
   icon(imgKey(b,c),u,v,size,rot,sw,sh);
   ctx.globalAlpha=1;
@@ -1157,10 +1300,7 @@ function drawBoard(b,t){
    ctx.globalAlpha=1
   }
  }
- if(a&&a.hole){
-  let q=clamp01((b.clock-a.start)/a.length),xy=a.ult?[mx,y+ht/2]:b.points[a.hole.i];
-  light(...xy,s*(1+2*q),'#f7b9ff');icon(a.ult?'g10':'g7',...xy,s*(1+1.45*q),q*4)
- }
+ if(pull)drawPull(b,a,pull,progress,t);
  ctx.restore();ctx.restore();
  if(held&&held.ids.length>1){
   let n=held.ids.length,p=newPower(n),s1=n+' 连消'+(b.cells[held.i].power?'  合体':p?'  + '+skills[p-6]:'');
@@ -1177,17 +1317,22 @@ function drawBoard(b,t){
 }
 
 function burst(b,a){
- let g=b.game,fx=g.fx,[x,y]=b.points[a.i],s=b.l.s;
+ let g=b.game,fx=g.fx,[x,y]=a.hole?pullOrigin(b,a):b.points[a.i],s=b.l.s;
  const n=a.ids.size,dense=n>28,rate=dense?3:7;
  b.wave={x,y,t:b.clock,power:a.heavy?38:17};
- let color=a.all?'#fffac1':tint(b,b.cells[a.i]);
+ let color=a.all?'#fffac1':tint(b,b.cells[a.hole?a.hole.i:a.i]);
  for(let i of a.ids){
   let c=b.cells[i],[u,v]=b.points[i],delay=Math.min(.13,Math.hypot(u-x,v-y)/8500);
+  // Release light from the core, not a second set of dolls at the vacated cells.
+  if(a.hole){
+   if(dense&&Math.random()>.34)continue;
+   u=x;v=y;delay=Math.random()*.058
+  }
   let hue=a.all?gems[Math.floor(Math.random()*6)]:tint(b,c);
-  if(!dense||Math.random()<.32)fx.push({type:'pop',x:u,y:v,age:-delay,life:.27,r:s*.75,hue});
+  if(!a.hole&&(!dense||Math.random()<.32))fx.push({type:'pop',x:u,y:v,age:-delay,life:.27,r:s*.75,hue});
   for(let j=0;j<rate;j++){
    let ang=Math.random()*TAU,dist=(Math.random()*4.5+1.3)*s;
-   let img=g.skin&&j===0&&(!dense||Math.random()<.3)?imgKey(b,c):null;
+   let img=!a.hole&&g.skin&&j===0&&(!dense||Math.random()<.3)?imgKey(b,c):null;
    fx.push({type:'spark',x:u,y:v,vx:Math.cos(ang)*dist,vy:Math.sin(ang)*dist-s*2.3,age:-delay,life:.32+Math.random()*.36,r:s*(img?.51:.05+Math.random()*.118),ang,hue:j===1?'#fff8a6':hue,img,style:g.world})
   }
  }
@@ -1433,7 +1578,7 @@ function settings(){
  if(game?.quest&&game.ending)return;
  let opt=(id,ico,text,val,yes='开',no='关')=>btn(id,'opt'+(val?' on':''),ic(ico)+text+'　'+(val?yes:no));
  let paused=!!game;
- let body='<p class="sub">'+(game?worlds[game.world]+'　·　'+modeName(game):'星光乐园　·　网页版 1.3.2　·　AI 署名配音')+'</p>'+
+ let body='<p class="sub">'+(game?worlds[game.world]+'　·　'+modeName(game):'星光乐园　·　网页版 1.3.3　·　AI 署名配音')+'</p>'+
  '<div class="settings">'+opt('sound',profile.sound?'volume':'mute','声音',profile.sound)+opt('music','music','音乐',profile.music)+opt('vibe','shake','震感',profile.vibe)+opt('flip','swap','闯关棋盘',profile.flip,'右','左')+'</div>'+
  '<div class="row">'+btn('help','pill',ic('help')+'玩法说明')+btn('fit','pill',ic('fit')+'全屏')+(game&&game.zen?btn('change','pill',ic('swap')+'换一组'):'')+'</div>';
  if(paused)body+='<div class="actions">'+btn('quit','pill',ic('home')+'首页')+btn('retry','pill',ic('restart')+'重开')+btn('resume','primary',ic('play')+'继续')+'</div>';
