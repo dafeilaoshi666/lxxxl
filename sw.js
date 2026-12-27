@@ -1,10 +1,10 @@
 // This worker handles only the release page and its existing audio pack.
 // Images are immutable URLs and stay under the browser's own HTTP cache policy.
-const base=self.registration.scope, prefix='starlight-pop:/lxxxl:', release='5be49e75e4ef', name=prefix+release;
+const base=self.registration.scope, prefix='starlight-pop:/lxxxl:', release='b071dd20145b', name=prefix+release;
 const voice=new URL('sound-72a92e709bc0.js',base).href;
 function entry(url){
  const u=new URL(url);
- if(u.search && u.search!=='?v=1.3.4')return false;
+ if(u.search && u.search!=='?v=1.3.5')return false;
  u.search='';u.hash='';
  return u.href===base||u.href===base+'index.html'
 }
